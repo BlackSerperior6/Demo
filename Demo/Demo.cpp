@@ -15,8 +15,44 @@ private:
     bool isRunning;
     bool isElevated;
     std::string exePath;
+    std::string expectedPrompt;
 
 public:
+
+    void SetPrompt(const std::string& prompt) 
+    {
+        expectedPrompt = prompt;
+    }
+
+    std::string SendAndReadUntilPrompt(const std::string& command, int timeoutMs = 5000) 
+    {
+        if (!SendCommand(command)) {
+            return "";
+        }
+
+        std::string fullOutput;
+        auto startTime = GetTickCount64();
+
+        while (GetTickCount64() - startTime < timeoutMs) {
+            std::string chunk = ReadAvailableOutput();
+            if (!chunk.empty()) {
+                fullOutput += chunk;
+
+                if (fullOutput.find(expectedPrompt) != std::string::npos)
+                {
+                    size_t promptPos = fullOutput.find(expectedPrompt);
+                    std::string response = fullOutput.substr(0, promptPos);
+
+                    response = RemoveEchoedCommand(response, command);
+                    return response;
+                }
+            }
+
+            Sleep(10);
+        }
+
+        return fullOutput;
+    }
     Communicator() : hChildStdinWr(NULL), hChildStdoutRd(NULL),
         hProcess(NULL), hThread(NULL), isRunning(false),
         isElevated(false) {}
@@ -132,8 +168,8 @@ public:
             DWORD error = GetLastError();
             std::cerr << "Failed to write to process stdin. Error: " << error << std::endl;
 
-            // Check if error is due to permissions
-            if (error == ERROR_ACCESS_DENIED) {
+            if (error == ERROR_ACCESS_DENIED) 
+            {
                 std::cerr << "Access denied - process may need administrator rights!" << std::endl;
             }
             return false;
@@ -233,6 +269,50 @@ public:
     }
 
 private:
+
+    std::string ReadAvailableOutput() {
+        if (!isRunning || hChildStdoutRd == NULL) {
+            return "";
+        }
+
+        std::string output;
+        char buffer[4096];
+        DWORD bytesRead;
+
+        DWORD bytesAvailable = 0;
+        if (!PeekNamedPipe(hChildStdoutRd, NULL, 0, NULL, &bytesAvailable, NULL) || bytesAvailable == 0) {
+            return "";
+        }
+
+        while (ReadFile(hChildStdoutRd, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) 
+        {
+            buffer[bytesRead] = '\0';
+            output += buffer;
+
+            if (!PeekNamedPipe(hChildStdoutRd, NULL, 0, NULL, &bytesAvailable, NULL) || bytesAvailable == 0) 
+            {
+                break;
+            }
+        }
+
+        return output;
+    }
+
+    std::string RemoveEchoedCommand(const std::string& output, const std::string& command) 
+    {
+        std::string result = output;
+        size_t cmdPos = result.find(command);
+
+        if (cmdPos != std::string::npos) 
+        {
+            size_t lineEnd = result.find('\n', cmdPos);
+            if (lineEnd != std::string::npos) {
+                result = result.substr(lineEnd + 1);
+            }
+        }
+        return result;
+    }
+
     bool StartProcessInternal(const std::string& exePath) 
     {
         std::cout << "Runned" << std::endl;
@@ -242,13 +322,15 @@ private:
         saAttr.lpSecurityDescriptor = NULL;
 
         HANDLE hChildStdoutWr;
-        if (!CreatePipe(&hChildStdoutRd, &hChildStdoutWr, &saAttr, 0)) {
+        if (!CreatePipe(&hChildStdoutRd, &hChildStdoutWr, &saAttr, 0)) 
+        {
             std::cerr << "Failed to create stdout pipe. Error: " << GetLastError() << std::endl;
             return false;
         }
 
         HANDLE hChildStdinRd;
-        if (!CreatePipe(&hChildStdinRd, &hChildStdinWr, &saAttr, 0)) {
+        if (!CreatePipe(&hChildStdinRd, &hChildStdinWr, &saAttr, 0)) 
+        {
             std::cerr << "Failed to create stdin pipe. Error: " << GetLastError() << std::endl;
             CloseHandle(hChildStdoutRd);
             CloseHandle(hChildStdoutWr);
@@ -322,7 +404,9 @@ int main()
     Communicator* communicator = new Communicator();
 
     communicator->Start(com0comPath);
-    communicator->ReadOutput();
+    communicator->SetPrompt("command>");
+
+    std::cout << communicator->SendAndReadUntilPrompt("") << std::endl;
 
     std::cout << "Choose an action:\n1 - Create a port pair\n2 - Create a hub\n3 - Remove a pair\n4 - List all ports\n5 - quit the app." << std::endl;
 
@@ -347,18 +431,20 @@ int main()
 		switch (input)
 		{
 			case '1':
-				firstComName = "COM" + ++counter;
-				secondComName = "COM" + ++counter;
+				firstComName = "COM" + std::to_string(++counter);
+				secondComName = "COM" + std::to_string(++counter);
 
 				command = "install PortName=" + firstComName + " PortName=" + secondComName;
 
-                communicator->SendCommand(command);
+                std::cout << command << std::endl;
 
-                std::cout << "Succesful" << std::endl;
+                output = communicator->SendAndReadUntilPrompt(command);
+
+                std::cout << output << std::endl;
                 break;
 
             case '2':
-                std::cout << "Comming soon..." << std::endl;
+                std::cout << "Comming soon..." << std::endl; // Will be calling hub4com in order to create a hub
                 break;
 
             case '3':
@@ -366,7 +452,7 @@ int main()
                 std::cin >> portPairNumber;
 
                 command = "remove" + portPairNumber;
-                output = communicator->SendAndRead(command);
+                output = communicator->SendAndReadUntilPrompt(command);
 
                 if (output == "")
                 {
@@ -381,7 +467,7 @@ int main()
 
             case '4':
                 command = "list";
-                output = communicator->SendAndRead(command);
+                output = communicator->SendAndReadUntilPrompt(command);
 
                 std::cout << output << std::endl;
                 break;
@@ -392,6 +478,10 @@ int main()
 
 			default:
 				std::cout << "Unavailable action!" << std::endl;
+                break;
 		}
 	}
+
+    delete communicator;
+    communicator = nullptr;
 }
